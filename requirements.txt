@@ -1,0 +1,9 @@
+docling
+sentence-transformers
+rank-bm25
+numpy
+reportlab
+matplotlib
+chromadb 
+groq
+pytest

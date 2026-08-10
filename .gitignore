@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Environment / secrets
+.env
+
+# Generated data - don't commit, these regenerate from source
+chroma_db/
+crops/
+storage/_caption_cache.json
+storage/_context_cache.json
+
+# OS
+.DS_Store
