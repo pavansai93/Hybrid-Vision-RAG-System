@@ -11,11 +11,23 @@ practice: someone edits config.py once, then runs a fresh command.
 Run: pytest tests/test_llm_provider.py -v
 """
 
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).parent.parent
+
+# Matches the LLM_PROVIDER line regardless of its CURRENT value — a
+# real bug was caught here: the original version searched for the
+# exact text 'LLM_PROVIDER = "groq"' to replace, which silently did
+# NOTHING once someone's real config.py had already been switched to
+# "ollama" (exactly what happens after actually testing the Ollama
+# integration, not a hypothetical). All three tests below then quietly
+# tested "ollama" three times over, regardless of which provider they
+# claimed to be checking — no error, just a wrong result. A regex that
+# matches the line no matter its current value fixes this permanently.
+LLM_PROVIDER_LINE_RE = re.compile(r'LLM_PROVIDER = "[^"]*"')
 
 
 def _run_with_provider(provider: str, extra_env: dict | None = None) -> str:
@@ -26,7 +38,7 @@ def _run_with_provider(provider: str, extra_env: dict | None = None) -> str:
     original = config_path.read_text()
 
     try:
-        patched = original.replace('LLM_PROVIDER = "groq"', f'LLM_PROVIDER = "{provider}"')
+        patched = LLM_PROVIDER_LINE_RE.sub(f'LLM_PROVIDER = "{provider}"', original, count=1)
         config_path.write_text(patched)
 
         env = {"PATH": "/usr/bin:/bin"}
@@ -47,9 +59,16 @@ def _run_with_provider(provider: str, extra_env: dict | None = None) -> str:
 
 
 def test_ollama_provider_returns_openai_client_with_correct_model():
+    import config
     stdout, stderr = _run_with_provider("ollama")
     assert "OpenAI" in stdout, f"expected OpenAI client, got stdout={stdout!r} stderr={stderr!r}"
-    assert "qwen2.5vl:7b" in stdout
+    # Checked dynamically against config.OLLAMA_MODEL, not a hardcoded
+    # string — a real staleness bug happened here: this used to hardcode
+    # "qwen2.5vl:7b" specifically, which broke the moment OLLAMA_MODEL
+    # was deliberately changed to a custom Modelfile-based model
+    # ("qwen2.5vl-8k") to fix a real context-window overflow. The CODE
+    # was correct; the test's fixed expectation just hadn't caught up.
+    assert config.OLLAMA_MODEL in stdout
     assert "11434" in stdout  # Ollama's default local port
 
 
