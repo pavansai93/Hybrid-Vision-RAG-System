@@ -1,9 +1,11 @@
+chromadb
 docling
-sentence-transformers
-rank-bm25
-numpy
-reportlab
-matplotlib
-chromadb 
 groq
+matplotlib
+numpy
 pytest
+python-dotenv
+rank-bm25
+reportlab
+sentence-transformers
+streamlit

@@ -33,4 +33,4 @@ jobs:
           pip install pytest
 
       - name: Run unit tests
-        run: python -m pytest tests/test_hybrid_retriever.py tests/test_parser.py tests/test_generator.py -v
+        run: python -m pytest tests/test_hybrid_retriever.py tests/test_parser.py tests/test_generator.py tests/test_bm25_store.py tests/test_vector_store.py -v

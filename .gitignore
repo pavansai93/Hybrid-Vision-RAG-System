@@ -10,8 +10,15 @@ venv/
 # Generated data - don't commit, these regenerate from source
 chroma_db/
 crops/
+bm25_cache/
 storage/_caption_cache.json
 storage/_context_cache.json
 
 # OS
 .DS_Store
+
+uploaded_pdfs/
+
+# Real copyrighted document used for local testing only - not ours to
+# redistribute. Public arXiv paper: https://arxiv.org/abs/2011.03088
+tests/mydoc.pdf

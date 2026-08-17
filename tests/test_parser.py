@@ -48,3 +48,249 @@ def test_different_block_types_get_different_ids_at_same_position():
     b1 = make_block(block_type="table", bbox=(10, 20, 50, 60))
     b2 = make_block(block_type="image", bbox=(10, 20, 50, 60))
     assert b1.block_id != b2.block_id
+
+
+# ---- _apply_native_captions ----
+
+def test_native_caption_found_after_image():
+    """The common convention for figures: caption sits right after the
+    image. Real scenario: an academic paper's "Figure N: ..." text."""
+    from ingestion.parser import _apply_native_captions
+    blocks = [
+        make_block(block_type="image", page_num=12, bbox=(0, 20, 10, 30), text=""),
+        make_block(block_type="text", page_num=12, bbox=(0, 30, 10, 40),
+                   text="Figure 3: The average token length of our claims."),
+    ]
+    matched = _apply_native_captions(blocks)
+    assert matched == 1
+    assert blocks[0].needs_caption is False
+    assert blocks[0].text == "Figure 3: The average token length of our claims."
+
+
+def test_native_caption_found_before_table():
+    """Tables often have their title/caption ABOVE them, not below —
+    must check both directions, not just one."""
+    from ingestion.parser import _apply_native_captions
+    blocks = [
+        make_block(block_type="text", page_num=7, bbox=(0, 0, 10, 5),
+                   text="Table 3: The performance of the TF-IDF Document Retrieval."),
+        make_block(block_type="table", page_num=7, bbox=(0, 5, 10, 15),
+                   text="| Hops | Overall |\n| 2 | 42.10 |"),
+    ]
+    matched = _apply_native_captions(blocks)
+    assert matched == 1
+    assert blocks[1].needs_caption is False
+    # table's actual data must survive intact, caption appended the same
+    # way an AI-generated one would be (visual_processor.py's format)
+    assert "| Hops | Overall |" in blocks[1].text
+    assert "Table 3:" in blocks[1].text
+
+
+def test_no_native_caption_leaves_needs_caption_true():
+    """No 'Figure N:' / 'Table N:' text nearby -> falls through to AI
+    captioning as before, nothing should change."""
+    from ingestion.parser import _apply_native_captions
+    blocks = [
+        make_block(block_type="text", page_num=20, bbox=(0, 0, 10, 5),
+                   text="Just a regular paragraph, nothing special."),
+        make_block(block_type="image", page_num=20, bbox=(0, 5, 10, 15), text=""),
+        make_block(block_type="text", page_num=20, bbox=(0, 15, 10, 25),
+                   text="Another regular paragraph after it."),
+    ]
+    matched = _apply_native_captions(blocks)
+    assert matched == 0
+    assert blocks[1].needs_caption is True
+    assert blocks[1].text == ""  # untouched
+
+
+def test_native_caption_pattern_case_insensitive_and_variants():
+    """Must match common real variants: 'Fig.', 'FIGURE', 'table' lowercase."""
+    from ingestion.parser import _apply_native_captions
+    variants = ["Figure 1: A chart.", "Fig. 2: Another chart.", "FIGURE 3: Yet another.", "table 4: lowercase table title."]
+    for caption_text in variants:
+        blocks = [
+            make_block(block_type="image", page_num=1, bbox=(0, 0, 10, 10), text=""),
+            make_block(block_type="text", page_num=1, bbox=(0, 10, 10, 20), text=caption_text),
+        ]
+        matched = _apply_native_captions(blocks)
+        assert matched == 1, f"should have matched: {caption_text!r}"
+
+
+def test_native_caption_does_not_match_unrelated_text_mentioning_figure():
+    """A paragraph that merely MENTIONS 'as shown in Figure 3' partway
+    through should NOT match — only text that STARTS with the pattern
+    counts as an actual caption, not a reference to one elsewhere."""
+    from ingestion.parser import _apply_native_captions
+    blocks = [
+        make_block(block_type="image", page_num=5, bbox=(0, 0, 10, 10), text=""),
+        make_block(block_type="text", page_num=5, bbox=(0, 10, 10, 20),
+                   text="As shown in Figure 3, results improve with more hops."),
+    ]
+    matched = _apply_native_captions(blocks)
+    assert matched == 0  # doesn't START with "Figure N:" -> not treated as its caption
+    assert blocks[0].needs_caption is True
+
+
+def test_native_caption_prefers_after_over_before_when_both_present():
+    """If both neighbors happen to look caption-like, the more common
+    convention (after, for figures) should win — deterministic, not
+    order-dependent by accident."""
+    from ingestion.parser import _apply_native_captions
+    blocks = [
+        make_block(block_type="text", page_num=1, bbox=(0, 0, 10, 5), text="Figure 1: the wrong one (before)."),
+        make_block(block_type="image", page_num=1, bbox=(0, 5, 10, 15), text=""),
+        make_block(block_type="text", page_num=1, bbox=(0, 15, 10, 25), text="Figure 1: the real one (after)."),
+    ]
+    matched = _apply_native_captions(blocks)
+    assert matched == 1
+    assert blocks[1].text == "Figure 1: the real one (after)."
+
+
+# ---- _deduplicate_crops ----
+
+def test_deduplicate_crops_collapses_identical_files(tmp_path):
+    """The core case: the same image (e.g. a repeated logo) appearing
+    at multiple pages should collapse to one physical file, with
+    duplicate blocks repointed to the canonical path."""
+    from ingestion.parser import _deduplicate_crops
+
+    identical_content = b"same logo bytes everywhere"
+    path1 = tmp_path / "p1_img_0.png"
+    path2 = tmp_path / "p5_img_1.png"
+    path1.write_bytes(identical_content)
+    path2.write_bytes(identical_content)
+
+    blocks = [
+        make_block(block_type="image", page_num=1, bbox=(0, 0, 1, 1), image_path=str(path1)),
+        make_block(block_type="image", page_num=5, bbox=(0, 0, 1, 1), image_path=str(path2)),
+    ]
+
+    duplicate_count = _deduplicate_crops(blocks)
+
+    assert duplicate_count == 1
+    assert blocks[1].image_path == str(path1)  # repointed to the first (canonical) occurrence
+    assert path1.exists()  # canonical file survives
+    assert not path2.exists()  # redundant file deleted
+
+
+def test_deduplicate_crops_leaves_different_images_untouched(tmp_path):
+    """Two genuinely different images must never be merged, even if
+    this function runs — only byte-identical content counts."""
+    from ingestion.parser import _deduplicate_crops
+
+    path1 = tmp_path / "p1_img_0.png"
+    path2 = tmp_path / "p2_img_1.png"
+    path1.write_bytes(b"chart A content")
+    path2.write_bytes(b"chart B content, genuinely different")
+
+    blocks = [
+        make_block(block_type="image", page_num=1, bbox=(0, 0, 1, 1), image_path=str(path1)),
+        make_block(block_type="image", page_num=2, bbox=(0, 0, 1, 1), image_path=str(path2)),
+    ]
+
+    duplicate_count = _deduplicate_crops(blocks)
+
+    assert duplicate_count == 0
+    assert blocks[0].image_path == str(path1)
+    assert blocks[1].image_path == str(path2)
+    assert path1.exists() and path2.exists()  # both survive, nothing deleted
+
+
+def test_deduplicate_crops_handles_three_way_duplicate(tmp_path):
+    """More than two occurrences of the same image (a logo on every
+    page of a long document) should all collapse to the same canonical
+    file, not just pairs."""
+    from ingestion.parser import _deduplicate_crops
+
+    content = b"repeated header graphic"
+    paths = [tmp_path / f"p{i}_img_0.png" for i in (1, 5, 9)]
+    for p in paths:
+        p.write_bytes(content)
+
+    blocks = [
+        make_block(block_type="image", page_num=i, bbox=(0, 0, 1, 1), image_path=str(p))
+        for i, p in zip((1, 5, 9), paths)
+    ]
+
+    duplicate_count = _deduplicate_crops(blocks)
+
+    assert duplicate_count == 2  # 2 of the 3 occurrences were redundant
+    assert blocks[1].image_path == blocks[0].image_path
+    assert blocks[2].image_path == blocks[0].image_path
+    assert paths[0].exists()
+    assert not paths[1].exists()
+    assert not paths[2].exists()
+
+
+def test_deduplicate_crops_skips_missing_file_without_crashing(tmp_path):
+    """A block whose crop file doesn't exist on disk (e.g. an earlier
+    failed crop) must not crash deduplication — just skip it."""
+    from ingestion.parser import _deduplicate_crops
+
+    real_path = tmp_path / "p1_img_0.png"
+    real_path.write_bytes(b"a real image")
+    missing_path = tmp_path / "does_not_exist.png"
+
+    blocks = [
+        make_block(block_type="image", page_num=1, bbox=(0, 0, 1, 1), image_path=str(real_path)),
+        make_block(block_type="image", page_num=2, bbox=(0, 0, 1, 1), image_path=str(missing_path)),
+    ]
+
+    duplicate_count = _deduplicate_crops(blocks)  # should not raise
+    assert duplicate_count == 0
+
+
+def test_deduplicate_crops_ignores_text_blocks(tmp_path):
+    """Text blocks have no image_path — must be skipped entirely, not
+    cause an error when checked."""
+    from ingestion.parser import _deduplicate_crops
+
+    blocks = [make_block(block_type="text", page_num=1, bbox=(0, 0, 1, 1), text="just text")]
+    duplicate_count = _deduplicate_crops(blocks)  # should not raise
+    assert duplicate_count == 0
+
+
+# ---- downscale_crop_for_storage ----
+
+def test_downscale_reduces_file_size(tmp_path):
+    from PIL import Image
+    from ingestion.parser import downscale_crop_for_storage
+
+    img_path = tmp_path / "test_crop.png"
+    # a plain-color 400x300 image - simple enough that resizing has a
+    # real, predictable effect on pixel count and file size
+    Image.new("RGB", (400, 300), color=(120, 160, 200)).save(img_path)
+
+    result = downscale_crop_for_storage(str(img_path), scale=0.5)
+
+    assert result["after_bytes"] <= result["before_bytes"]
+    with Image.open(img_path) as resized:
+        assert resized.size == (200, 150)
+
+
+def test_downscale_scale_one_keeps_original_dimensions(tmp_path):
+    from PIL import Image
+    from ingestion.parser import downscale_crop_for_storage
+
+    img_path = tmp_path / "test_crop.png"
+    Image.new("RGB", (300, 200), color=(50, 50, 50)).save(img_path)
+
+    downscale_crop_for_storage(str(img_path), scale=1.0)
+
+    with Image.open(img_path) as img:
+        assert img.size == (300, 200)
+
+
+def test_downscale_never_produces_zero_dimension(tmp_path):
+    """A tiny crop at an aggressive scale must not round down to 0px,
+    which would make the image unopenable."""
+    from PIL import Image
+    from ingestion.parser import downscale_crop_for_storage
+
+    img_path = tmp_path / "tiny_crop.png"
+    Image.new("RGB", (2, 2), color=(10, 10, 10)).save(img_path)
+
+    downscale_crop_for_storage(str(img_path), scale=0.1)
+
+    with Image.open(img_path) as img:
+        assert img.width >= 1 and img.height >= 1

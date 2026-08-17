@@ -90,15 +90,52 @@ def vector_search(query_embedding, doc_id: str | None = None, top_k: int = 20):
 
 
 def fetch_all_for_bm25(doc_id: str | None = None):
-    """Pull all blocks' text content, for building a BM25 index."""
+    """
+    Pull all blocks' full data, for building a BM25 index.
+
+    Returns the SAME shape as vector_search() (block_id, doc_id,
+    page_num, block_type, content, image_path) — not just id+content.
+    This matters: when a block wins purely through BM25 ranking (never
+    appearing in BGE's vector-search candidate pool), hybrid_search()'s
+    merge step falls back to THIS row as the only source of its data.
+    A real crash happened because this used to return only two fields —
+    build_context_parts() then hit a KeyError reaching for 'page_num'
+    on a block that had genuinely made it into the final results purely
+    via BM25. Never surfaced on smaller test documents where BM25 and
+    BGE happened to agree on every top result; a real 366-block
+    document was what finally triggered a pure-BM25 winner.
+    """
     collection = get_collection()
     where = {"doc_id": doc_id} if doc_id else None
-    results = collection.get(where=where, include=["documents"])
+    results = collection.get(where=where, include=["documents", "metadatas"])
 
     return [
-        {"block_id": bid, "content": doc}
-        for bid, doc in zip(results["ids"], results["documents"])
+        {
+            "block_id": bid,
+            "doc_id": meta["doc_id"],
+            "page_num": meta["page_num"],
+            "block_type": meta["block_type"],
+            "content": doc,
+            "image_path": meta["image_path"],
+        }
+        for bid, doc, meta in zip(results["ids"], results["documents"], results["metadatas"])
     ]
+
+
+def delete_by_doc_id(doc_id: str) -> int:
+    """
+    Removes every block belonging to a document from Chroma. Returns the
+    number of blocks deleted. Used when a document is removed from the
+    library — without this, deleting a document from the UI would leave
+    its embeddings searchable forever, silently answering questions from
+    a document you thought you'd removed.
+    """
+    collection = get_collection()
+    existing = collection.get(where={"doc_id": doc_id}, include=[])
+    ids = existing["ids"]
+    if ids:
+        collection.delete(ids=ids)
+    return len(ids)
 
 
 def init_schema():

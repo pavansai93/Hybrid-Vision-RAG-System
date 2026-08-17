@@ -1,25 +1,42 @@
 """
-Hybrid retrieval pipeline: BM25 (lexical) + cosine similarity (semantic),
+Hybrid retrieval pipeline: BM25 (lexical) + BGE cosine (semantic),
 merged via Reciprocal Rank Fusion, then narrowed with a cross-encoder
 reranker for final precision.
 
 Works identically whether a block is text, table, or image — by this
 stage everything is just text content in the `blocks` table (visual
 content already captioned by ingestion/visual_processor.py).
+
+Note on CLIP: this project evaluated and built a third retrieval
+channel using CLIP (embedding table/image crops directly, bypassing
+captions) — genuinely useful for finding a chart whose caption failed
+or missed something, verified in real testing. It was removed
+deliberately, not because it didn't work: the target deployment is a
+single-CPU, resource-constrained environment (an internal client
+system), where loading a second embedding model and maintaining a
+second vector collection is real overhead for a benefit that mainly
+matters when captioning fails outright — a rare case, not the common
+one. The simpler fix kept instead: resolution-reduced crops are still
+attached directly to the LLM at generation time (see generator.py) —
+so the model still sees real images, just without a second retrieval
+model in the loop. Worth revisiting if caption-failure rate turns out
+to matter more in production than expected.
+
+Model names live in config.py, not here — see that file if you ever
+need to swap either model.
 """
 
-from rank_bm25 import BM25Okapi
+import sys
+from pathlib import Path
+
 from sentence_transformers import SentenceTransformer, CrossEncoder
 
-from storage.vector_store import vector_search, fetch_all_for_bm25
+# Ensures project root is importable regardless of how this file is run.
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from config import EMBED_MODEL_NAME, EMBED_QUERY_INSTRUCTION, RERANK_MODEL_NAME
 
-EMBED_MODEL_NAME = "BAAI/bge-large-en-v1.5"          # stronger than all-MiniLM-L6-v2, still free/local
-RERANK_MODEL_NAME = "BAAI/bge-reranker-v2-m3"        # stronger than ms-marco-MiniLM-L-6-v2, still free/local
-
-# BGE embedding models are trained to expect this instruction prefix on the
-# QUERY side only (never on passages/documents) — omitting it measurably
-# hurts retrieval quality. See BAAI/bge-large-en-v1.5 model card.
-QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
+from storage.vector_store import vector_search
+from storage.bm25_store import get_or_build as get_bm25_index
 
 _embed_model = None
 _rerank_model = None
@@ -41,7 +58,7 @@ def get_rerank_model():
 
 def embed_query(query: str):
     """Embed a search query. BGE models need the instruction prefix here."""
-    return get_embed_model().encode(QUERY_INSTRUCTION + query, normalize_embeddings=True)
+    return get_embed_model().encode(EMBED_QUERY_INSTRUCTION + query, normalize_embeddings=True)
 
 
 def embed_texts(texts: list[str]):
@@ -50,17 +67,18 @@ def embed_texts(texts: list[str]):
 
 
 def _build_bm25_index(doc_id: str | None = None):
-    rows = fetch_all_for_bm25(doc_id)
-    if not rows:
-        return None, []
-    tokenized = [r["content"].lower().split() for r in rows]
-    bm25 = BM25Okapi(tokenized)
-    return bm25, rows
+    """
+    Returns a BM25 index for doc_id, from disk cache if one already
+    exists (built once at ingest time, or on first query) — NOT rebuilt
+    from scratch on every call. See storage/bm25_store.py.
+    """
+    return get_bm25_index(doc_id)
 
 
 def _reciprocal_rank_fusion(rank_lists: list[list[str]], k: int = 60) -> dict:
     """
-    rank_lists: list of ranked block_id lists (best first), one per retrieval method.
+    rank_lists: list of ranked block_id lists (best first), one per
+    retrieval method.
     Returns {block_id: fused_score}.
     """
     scores: dict[str, float] = {}
@@ -73,7 +91,7 @@ def _reciprocal_rank_fusion(rank_lists: list[list[str]], k: int = 60) -> dict:
 def hybrid_search(query: str, doc_id: str | None = None, top_k: int = 8, candidate_pool: int = 20):
     """
     1. BM25 search over all block content (lexical match)
-    2. Vector search via Chroma (semantic match)
+    2. Vector search via pgvector (semantic match)
     3. Fuse rankings with RRF
     4. Rerank top candidates with a cross-encoder for final precision
 
