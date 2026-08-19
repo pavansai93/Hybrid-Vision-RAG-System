@@ -239,6 +239,24 @@ def parse_pdf(pdf_path: str, crop_output_dir: str | None = None) -> list[PageBlo
     pipeline_options.images_scale = 2.0                # resolution for crops
     pipeline_options.do_table_structure = True         # enables table structure recognition
 
+    # OCR reads text out of scanned/photographed pages with no real text
+    # layer — genuinely useful for that case, but not needed for digital
+    # PDFs with real, selectable text (every document this project has
+    # actually been tested against). Explicitly disabled: OCR's engine
+    # (RapidOCR) depends on standard opencv-python, which needs system
+    # graphics libraries (libGL, libgthread) that a headless cloud
+    # server doesn't have — this was the direct cause of repeated
+    # crashes on Streamlit Cloud, even after switching to
+    # opencv-python-headless (pip installed both variants side by side;
+    # which one's files actually loaded at runtime wasn't reliably
+    # deterministic across container rebuilds). Disabling OCR means that
+    # code path never runs at all, sidestepping the conflict entirely
+    # rather than continuing to fight package installation order.
+    # Honest tradeoff: a genuinely scanned/photographed page would no
+    # longer be readable — deliberately out of scope for now, not lost
+    # silently.
+    pipeline_options.do_ocr = False
+
     converter = DocumentConverter(
         format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=pipeline_options)}
     )
