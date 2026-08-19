@@ -17,7 +17,7 @@ name once, here, and every module that uses it picks it up automatically.
 # the single shared place that reads it (avoids the exact duplication
 # mistake that already happened once tonight with retry logic living
 # separately in two files).
-LLM_PROVIDER = "ollama"  # or "ollama"
+LLM_PROVIDER = "groq"
 
 # Groq vision-capable model — used for BOTH table/image captioning
 # (ingestion/visual_processor.py) and final answer generation
