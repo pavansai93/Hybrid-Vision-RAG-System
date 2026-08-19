@@ -1,22 +1,27 @@
 chromadb
-docling
+# "docling-slim" not "docling" — deliberately, verified. The full
+# "docling" meta-package's own installed dependency graph pulls in
+# rapidocr, which depends on standard opencv-python and its system
+# graphics libraries (libGL, libgthread) — the actual root cause of
+# repeated Streamlit Cloud crashes tonight, surviving even after
+# switching to opencv-python-headless (both variants ended up
+# installed side by side; which one's files loaded at runtime wasn't
+# reliably deterministic) and even after disabling OCR at the config
+# level (do_ocr=False never got consulted — the crash happened at
+# IMPORT time, before any runtime setting was ever read).
+# docling-slim is the actual core parsing engine underneath the
+# "docling" wrapper — confirmed via its own package metadata to have
+# ZERO dependency on rapidocr or opencv, and confirmed directly by
+# testing: with "docling" fully uninstalled, every import this project
+# actually uses (DocumentConverter, PdfFormatOption, PdfPipelineOptions,
+# InputFormat, and docling_core's PictureItem/TableItem/TextItem) still
+# resolved correctly. This is the real fix — removing the dependency
+# entirely — not another attempt to configure around it.
+docling-slim
 groq
 matplotlib
 numpy
 openai
-# Explicit, listed before docling's own transitive dependency on it.
-# rapidocr (used internally by docling) depends on plain "opencv-python",
-# which bundles GUI-display code requiring a full system graphics stack
-# (libGL, libgthread, GTK) that a headless cloud server like Streamlit
-# Cloud doesn't have and can't cleanly install (confirmed: even the
-# system packages.txt fix for this hits its own broken dependency chain
-# on Streamlit's current base image). opencv-python-headless provides
-# the exact same cv2 module and the actual image-processing
-# functionality this project needs — none of it involves ever
-# displaying an image on screen — just without the GUI code causing
-# these failures. Pinning it explicitly, before docling in this file,
-# avoids the whole class of missing-system-library errors entirely
-# instead of chasing them one at a time via packages.txt.
 opencv-python-headless
 pytest
 python-dotenv
