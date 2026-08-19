@@ -3,6 +3,21 @@ docling
 groq
 matplotlib
 numpy
+openai
+# Explicit, listed before docling's own transitive dependency on it.
+# rapidocr (used internally by docling) depends on plain "opencv-python",
+# which bundles GUI-display code requiring a full system graphics stack
+# (libGL, libgthread, GTK) that a headless cloud server like Streamlit
+# Cloud doesn't have and can't cleanly install (confirmed: even the
+# system packages.txt fix for this hits its own broken dependency chain
+# on Streamlit's current base image). opencv-python-headless provides
+# the exact same cv2 module and the actual image-processing
+# functionality this project needs — none of it involves ever
+# displaying an image on screen — just without the GUI code causing
+# these failures. Pinning it explicitly, before docling in this file,
+# avoids the whole class of missing-system-library errors entirely
+# instead of chasing them one at a time via packages.txt.
+opencv-python-headless
 pytest
 python-dotenv
 rank-bm25
